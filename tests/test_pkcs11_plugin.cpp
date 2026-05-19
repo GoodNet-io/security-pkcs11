@@ -57,11 +57,19 @@ Fn resolve(void* h, const char* name) {
 }
 
 /// Tiny stub host_api capturing the single registered security
-/// provider. Mirrors the noise plugin's test stub.
+/// provider + the identity-side extension that v0.2 dual-exposes.
+/// Mirrors the noise plugin's test stub plus the `register_extension`
+/// hook for the identity surface.
 struct StubHost {
     std::string                          provider_id;
     const gn_security_provider_vtable_t* vtable     = nullptr;
     void*                                self       = nullptr;
+    /// Identity-side capture: name + version + vtable pointer the
+    /// plugin pushed through `register_extension`. NUL state = no
+    /// registration observed.
+    std::string                          ext_name;
+    std::uint32_t                        ext_version = 0;
+    const void*                          ext_vtable  = nullptr;
 };
 
 extern "C" {
@@ -76,6 +84,19 @@ gn_result_t stub_register_security(void* ctx,
     return GN_OK;
 }
 gn_result_t stub_unregister_security(void* /*ctx*/, const char* /*id*/) {
+    return GN_OK;
+}
+gn_result_t stub_register_extension(void* ctx,
+                                     const char* name,
+                                     std::uint32_t version,
+                                     const void* vtable) {
+    auto* h = static_cast<StubHost*>(ctx);
+    h->ext_name    = name != nullptr ? name : "";
+    h->ext_version = version;
+    h->ext_vtable  = vtable;
+    return GN_OK;
+}
+gn_result_t stub_unregister_extension(void* /*ctx*/, const char* /*name*/) {
     return GN_OK;
 }
 } // extern "C"
@@ -108,7 +129,13 @@ TEST(Pkcs11PluginHarness, LoadsAndRegisters) {
     EXPECT_STREQ(d->name, "goodnet_security_pkcs11");
     EXPECT_EQ(d->kind, GN_PLUGIN_KIND_SECURITY);
     ASSERT_NE(d->ext_provides, nullptr);
+    /// v0.2 dual-expose: the descriptor announces both extension ids
+    /// up front so the kernel's manifest gating sees them as a
+    /// matched set. The terminator stays NULL.
     EXPECT_STREQ(d->ext_provides[0], "gn.security.pkcs11");
+    ASSERT_NE(d->ext_provides[1], nullptr);
+    EXPECT_STREQ(d->ext_provides[1], "gn.identity.pkcs11");
+    EXPECT_EQ(d->ext_provides[2], nullptr);
 
     StubHost stub{};
     host_api_t api{};
@@ -116,6 +143,8 @@ TEST(Pkcs11PluginHarness, LoadsAndRegisters) {
     api.host_ctx            = &stub;
     api.register_security   = &stub_register_security;
     api.unregister_security = &stub_unregister_security;
+    api.register_extension   = &stub_register_extension;
+    api.unregister_extension = &stub_unregister_extension;
 
     void* self = nullptr;
     ASSERT_EQ(h.init(&api, &self), GN_OK);
@@ -136,6 +165,13 @@ TEST(Pkcs11PluginHarness, LoadsAndRegisters) {
     const std::uint32_t expected =
         (1u << GN_TRUST_LOOPBACK) | (1u << GN_TRUST_INTRA_NODE);
     EXPECT_EQ(stub.vtable->allowed_trust_mask(self), expected);
+
+    /// v0.2 dual-expose: the identity-side extension lands on the
+    /// stub too. The vtable pointer is opaque here — kernel-side
+    /// behaviour is covered by the dedicated identity test.
+    EXPECT_EQ(stub.ext_name, "gn.identity.pkcs11");
+    EXPECT_NE(stub.ext_vtable, nullptr);
+    EXPECT_NE(stub.ext_version, 0u);
 
     EXPECT_EQ(h.unreg(self), GN_OK);
     h.shut(self);

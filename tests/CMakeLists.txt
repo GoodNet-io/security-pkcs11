@@ -49,6 +49,35 @@ gtest_discover_tests(test_pkcs11
     DISCOVERY_TIMEOUT 30
     PROPERTIES TIMEOUT 60)
 
+# Identity-side coverage (`gn.identity.pkcs11`). Live-only — all
+# three test bodies provision an Ed25519 keypair through the PKCS#11
+# C API and verify signatures externally with libsodium. Gated on
+# `GOODNET_PKCS11_LIVE_TEST=1` at runtime; CI without that env var
+# sees the tests skip with GTEST_SKIP. libsodium ships with the
+# kernel SDK (`PkgConfig::SODIUM` via GoodNetConfig.cmake).
+find_package(PkgConfig REQUIRED)
+if(NOT TARGET PkgConfig::SODIUM)
+    pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium)
+endif()
+add_executable(test_pkcs11_identity test_pkcs11_identity.cpp)
+target_link_libraries(test_pkcs11_identity PRIVATE
+    GoodNet::sdk
+    goodnet_pkcs11_objects
+    PkgConfig::P11_KIT
+    PkgConfig::SODIUM
+    GTest::gtest
+    GTest::gtest_main
+    ${CMAKE_DL_LIBS})
+target_compile_features(test_pkcs11_identity PRIVATE cxx_std_23)
+target_compile_definitions(test_pkcs11_identity PRIVATE
+    "GOODNET_SOFTHSM_MODULE=\"${_SOFTHSM_MODULE}\"")
+if(COMMAND goodnet_apply_pch)
+    goodnet_apply_pch(test_pkcs11_identity)
+endif()
+gtest_discover_tests(test_pkcs11_identity
+    DISCOVERY_TIMEOUT 30
+    PROPERTIES TIMEOUT 60)
+
 # dlopen-driven plugin test — entry symbols resolve at runtime from
 # the .so produced by `add_plugin(goodnet_security_pkcs11 ...)`. The
 # build dependency forces ninja to ship the .so before linking.

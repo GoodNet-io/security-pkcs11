@@ -43,6 +43,7 @@ pkg_check_modules(P11_KIT REQUIRED IMPORTED_TARGET p11-kit-1)
 add_library(goodnet_pkcs11_objects OBJECT
     pkcs11_session.cpp
     pkcs11_provider.cpp
+    pkcs11_identity_ext.cpp
 )
 
 target_link_libraries(goodnet_pkcs11_objects

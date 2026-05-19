@@ -1,69 +1,58 @@
 # goodnet-security-pkcs11
 
-Hardware key store security provider for GoodNet — PKCS#11 backend.
-The Ed25519 identity-signing key lives on a token (YubiKey, SoftHSM,
+Hardware key store provider for GoodNet — PKCS#11 backend. The
+Ed25519 identity-signing key lives on a token (YubiKey, SoftHSM,
 or any enterprise HSM that exposes a PKCS#11 v3.0 module); the kernel
-asks for signatures over the C_Sign entry, the private half never
+asks for signatures over the `C_Sign` entry, the private half never
 materialises in process memory.
 
-**Kind**: security provider · **Extension id**: `gn.security.pkcs11`
-· **Provider id**: `pkcs11` · **Artefact**: dynamic plugin (`.so` via
-dlopen) · **License**: MIT (see `LICENSE`)
+**Kind**: security provider + identity signer · **Extension ids**:
+`gn.security.pkcs11` (transport, MVP) **and** `gn.identity.pkcs11`
+(identity signer) · **Provider id**: `pkcs11` · **Artefact**: dynamic
+plugin (`.so` via dlopen) · **License**: MIT (see `LICENSE`)
 
-## Scope of v0.1
+## Scope
 
-v0.1 is a **security-provider MVP** registered under extension id
-`gn.security.pkcs11` (transport-side). The signing side is
-hardware-backed: `C_Sign` against a CKM_EDDSA mechanism with the
-on-token Ed25519 private key. The handshake + transport-phase
-encrypt/decrypt path is pass-through in v0.1 — the provider
-declares only the `Loopback` and `IntraNode` trust classes in
-`allowed_trust_mask`, mirroring the null provider's constraint.
-Operators who want a hardware-backed handshake on public-network
-trust classes (UNTRUSTED / PEER) layer this provider in front of
-the Noise XX path; that wiring lands in v0.2 once the kernel
-surfaces an explicit "identity sign via security provider" entry.
+As of **v0.2**, the same `.so` dual-exposes two extension ids:
 
-What this means in practice for v0.1:
+- **`gn.identity.pkcs11`** — the real use-case. Plugs into the
+  kernel's identity refactor through
+  `gn_core_install_identity_from_provider(core, "gn.identity.pkcs11",
+  "<CKA_LABEL>")`. `get_pubkey` reads `CKA_EC_POINT`, `sign` runs
+  `C_Sign` with `CKM_EDDSA`. The Ed25519 private half never leaves
+  the token.
+- **`gn.security.pkcs11`** — security-provider MVP retained for
+  back-compatibility. The handshake + transport-phase encrypt/decrypt
+  path is still pass-through (Loopback / IntraNode trust classes
+  only); hardware-backed transport-phase keys wait on a future
+  symmetric-key extension. Most operators should ignore this surface
+  and wire only the identity-side extension.
 
-- The plugin is most useful on loopback peers + intra-node IPC where
-  the signing identity needs to be hardware-backed but the wire is
-  inherently confidential.
-- For public peers, keep the `noise` provider in the manifest and add
-  `pkcs11` as a sibling once v0.2 lands.
+### v0.2: identity-side landed (Phase 3 of the kernel refactor)
 
-### Identity-side direction (Phase 3 of the kernel refactor)
+The kernel-side identity refactor lands in five phases; this plugin
+covers **Phase 3**:
 
-The real target — `gn.identity.pkcs11` for **identity-side**
-signing (attestation, rotation proofs, sub-key invocations) —
-comes in **Phase 3 of the kernel-side Identity refactor**. The
-ordering is dictated by the kernel:
-
-1. **Phase 1 (in flight, kernel-side `core/identity/IdentitySigner`)** —
-   the kernel grows an `IdentitySigner` abstraction with a
-   `LibsodiumSigner` default. Today's libsodium-file signing path
-   is unchanged from the outside.
-2. **Phase 2 (pending, kernel-side `sdk/extensions/identity.h`)** —
-   the kernel publishes `gn_core_install_identity_from_provider()`
-   so a plugin can hand the kernel an external `IdentitySigner`
-   before the first attestation runs.
-3. **Phase 3 (pending, this plugin)** — this `.so` dual-exposes
-   `gn.identity.pkcs11` alongside the existing
-   `gn.security.pkcs11`. Same backing token, same `C_Sign` calls
-   — but on the identity slot the operator-recommended use is
-   the new identity-side extension, and the transport-side
-   security registration becomes a legacy compatibility shim.
-4. **Phases 4-5** — operator UX (`goodnetd identity import-hsm`,
-   doctor checks, quickstart HSM option) and the SDK-side
-   `Identity::from_hsm()` factory in `gn::sdk::Core`. These are
-   kernel + operator-binary work, not changes to this plugin.
+1. **Phase 1 (landed, kernel commit `a7013095`)** — kernel grew the
+   `IdentitySigner` abstraction with a `LibsodiumSigner` default.
+2. **Phase 2 (landed, kernel commit `72e2185`)** — kernel published
+   `sdk/extensions/identity.h` + `gn_core_install_identity_from_provider`
+   so plugins can hand the kernel an external `IdentitySigner` before
+   the first attestation runs.
+3. **Phase 3 (landed in this commit, v0.2)** — this `.so` registers
+   the identity-side `gn.identity.pkcs11` extension. The vtable
+   embeds itself as the first member of an `IdentitySignerCtx`
+   wrapper so the kernel's `ctx = &vtable` convention recovers the
+   wrapper struct via cast in every thunk.
+4. **Phases 4–5 (pending)** — operator UX (`goodnetd identity
+   import-hsm`, doctor checks, quickstart HSM option) and the
+   SDK-side `Identity::from_hsm()` factory in `gn::sdk::Core`.
+   These are kernel + operator-binary work, not changes to this
+   plugin.
 
 See the kernel's `docs/contracts/identity.en.md` §12 for the
-authoritative 5-phase plan and the forward-looking operator
-workflow at `docs/operator/identity-hsm-setup.en.md`. This sub-
-repo tracks Phase 3 against its own roadmap; v0.1 = MVP today,
-v0.2 = transport-side handshake integration, v0.3 = identity-side
-extension once Phase 2 lands in the kernel.
+authoritative 5-phase plan and `docs/operator/identity-hsm-setup.en.md`
+for the operator workflow.
 
 ## Backend choices
 
@@ -134,16 +123,41 @@ bundled `.so` from there.
 
 ## Load
 
-Manifest entry pins the SHA-256 digest; `gn_plugin_init` registers
-the `pkcs11` provider under extension id `gn.security.pkcs11`. See
-`docs/install.en.md` and `docs/contracts/plugin-manifest.en.md` in
-the kernel tree for the manifest schema.
+Manifest entry pins the SHA-256 digest. `gn_plugin_init` builds the
+shared `Pkcs11Provider`; `gn_plugin_register` then registers both:
+
+1. The `pkcs11` security provider under extension id
+   `gn.security.pkcs11` (via `host_api->register_security`).
+2. The identity-signer vtable under extension id `gn.identity.pkcs11`
+   (via `host_api->register_extension` at version
+   `GN_EXT_IDENTITY_SIGNER_VERSION`).
+
+Both `ext_provides[]` entries are declared in the descriptor so the
+manifest gating sees them as a matched set. See `docs/install.en.md`
+and `docs/contracts/plugin-manifest.en.md` in the kernel tree for
+the manifest schema.
+
+Operators install the identity-side backend through:
+
+```c
+gn_core_install_identity_from_provider(core, "gn.identity.pkcs11",
+                                        "<CKA_LABEL>");
+```
+
+`<CKA_LABEL>` is the label the keypair was provisioned under (see
+"Provisioning" above; the default is `goodnet`).
 
 ## Contract
 
-- Extension id: `gn.security.pkcs11` (declared in `ext_provides[]`).
-- Provider id: `pkcs11` (returned by `provider_id()` thunk).
+- Extension ids: `gn.security.pkcs11` (transport, MVP) and
+  `gn.identity.pkcs11` (identity signer). Both declared in
+  `ext_provides[]`.
+- Provider id: `pkcs11` (returned by `provider_id()` thunk on the
+  security side).
 - Trust mask: `(1 << GN_TRUST_LOOPBACK) | (1 << GN_TRUST_INTRA_NODE)` —
-  see "Scope of v0.1" above for the reasoning.
+  applies to the security-side extension only. The identity-side
+  extension has no trust gating; it just signs.
+- Identity vtable version: `GN_EXT_IDENTITY_SIGNER_VERSION` (1.0.0,
+  see `sdk/extensions/identity.h`).
 - Kernel-side trust-class policy: `docs/contracts/security-trust.en.md`
   in the kernel monorepo.

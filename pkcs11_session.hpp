@@ -126,6 +126,14 @@ public:
     [[nodiscard]] std::optional<std::array<std::uint8_t, kEd25519PublicKeyBytes>>
         find_public_key() const;
 
+    /// CKA_LABEL the session was constructed against. Identity-side
+    /// thunks compare incoming `key_label` arguments against this
+    /// value so a configuration mismatch surfaces as `GN_ERR_NOT_FOUND`
+    /// instead of silently signing under the wrong identity.
+    [[nodiscard]] const std::string& bound_label() const noexcept {
+        return key_label_;
+    }
+
 private:
     const Pkcs11Module&     module_;
     CK_SESSION_HANDLE       session_     = CK_INVALID_HANDLE;
